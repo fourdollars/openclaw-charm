@@ -262,6 +262,13 @@ upgrade_nodejs() {
         log_info "Latest remote Node.js v${node_version}.x is ${latest_patch}"
     fi
 
+    if [ "$before_version" = "$latest_patch" ]; then
+        log_info "Node.js is already at latest v${node_version}.x (${before_version})"
+        update_node_current_and_services "$before_version"
+        echo "$before_version"
+        return 0
+    fi
+
     sudo -u ubuntu bash -l -c "
         set -e
         export NVM_DIR=\"$nvm_dir\"
@@ -295,6 +302,7 @@ upgrade_nodejs() {
               done
     " || log_warn "Failed during cleanup of old Node.js v${node_version}.x versions — continuing"
 
+    update_node_current_and_services "$after_version"
     log_info "Node.js upgraded: $before_version -> $after_version"
     echo "$after_version"
 }
@@ -1049,10 +1057,14 @@ create_systemd_service() {
         systemd_path="/home/ubuntu/.bun/bin:${systemd_path}"
     fi
     if [ -d "/home/ubuntu/.nvm" ]; then
-        local nvm_node_version
-        # shellcheck disable=SC2012
-        nvm_node_version="$(ls -1 /home/ubuntu/.nvm/versions/node | sort -V | tail -1)"
-        systemd_path="/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin:${systemd_path}"
+        if [ -L "/home/ubuntu/.nvm/current" ]; then
+            systemd_path="/home/ubuntu/.nvm/current/bin:${systemd_path}"
+        else
+            local nvm_node_version
+            # shellcheck disable=SC2012
+            nvm_node_version="$(ls -1 /home/ubuntu/.nvm/versions/node | sort -V | tail -1)"
+            systemd_path="/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin:${systemd_path}"
+        fi
     fi
     
     sudo -u ubuntu bash -l -c "cat > $service_file" <<EOF
@@ -1115,10 +1127,14 @@ create_node_systemd_service() {
         systemd_path="/home/ubuntu/.bun/bin:${systemd_path}"
     fi
     if [ -d "/home/ubuntu/.nvm" ]; then
-        local nvm_node_version
-        # shellcheck disable=SC2012
-        nvm_node_version="$(ls -1 /home/ubuntu/.nvm/versions/node | sort -V | tail -1)"
-        systemd_path="/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin:${systemd_path}"
+        if [ -L "/home/ubuntu/.nvm/current" ]; then
+            systemd_path="/home/ubuntu/.nvm/current/bin:${systemd_path}"
+        else
+            local nvm_node_version
+            # shellcheck disable=SC2012
+            nvm_node_version="$(ls -1 /home/ubuntu/.nvm/versions/node | sort -V | tail -1)"
+            systemd_path="/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin:${systemd_path}"
+        fi
     fi
     
     sudo -u ubuntu bash -l -c "cat > $service_file" <<EOF
@@ -1571,6 +1587,35 @@ close_ports() {
     close-port "$gateway_port/tcp"
 }
 
+# Maintain a stable /home/ubuntu/.nvm/current symlink and update any hardcoded
+# versioned Node.js paths in OpenClaw systemd user service files.
+update_node_current_and_services() {
+    local target_version="$1"
+    local nvm_dir="/home/ubuntu/.nvm"
+
+    if [ -z "$target_version" ] || [ ! -d "${nvm_dir}/versions/node/${target_version}" ]; then
+        return 0
+    fi
+
+    ln -sfn "${nvm_dir}/versions/node/${target_version}" "${nvm_dir}/current"
+    chown -h ubuntu:ubuntu "${nvm_dir}/current" 2>/dev/null || true
+
+    local updated_service="false"
+    local svc_file
+    for svc_file in /home/ubuntu/.config/systemd/user/openclaw-gateway.service /home/ubuntu/.config/systemd/user/openclaw-node.service; do
+        if [ -f "$svc_file" ] && grep -qE "${nvm_dir}/versions/node/v[0-9]+\.[0-9]+\.[0-9]+" "$svc_file"; then
+            sed -i -E "s|${nvm_dir}/versions/node/v[0-9]+\.[0-9]+\.[0-9]+|${nvm_dir}/versions/node/${target_version}|g" "$svc_file"
+            chown ubuntu:ubuntu "$svc_file"
+            updated_service="true"
+            log_info "Updated Node.js paths in $svc_file to $target_version"
+        fi
+    done
+
+    if [ "$updated_service" = "true" ]; then
+        run_systemctl_user daemon-reload 2>/dev/null || true
+    fi
+}
+
 # Update openclaw symlink to point to the latest installed version
 update_openclaw_symlink() {
     local install_method
@@ -1607,6 +1652,7 @@ update_openclaw_symlink() {
                 fi
                 
                 if [ -n "$nvm_node_version" ] && [ -f "/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin/openclaw" ]; then
+                    update_node_current_and_services "$nvm_node_version"
                     ln -sf "/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin/openclaw" /usr/local/bin/openclaw
                     log_info "Updated symlink for openclaw at /usr/local/bin/openclaw -> /home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin/openclaw"
                 else
@@ -1788,13 +1834,35 @@ check_and_update_openclaw() {
     echo "$now" > "$stamp_file"
     chown ubuntu:ubuntu "$stamp_file"
 
+    local updated="false"
+    local install_method
+    install_method="$(config-get install-method)"
+
+    # Also check for Node.js patch/minor updates within the configured major version
+    if [ "$install_method" != "bun" ] && [ -d "/home/ubuntu/.nvm" ]; then
+        local configured_node_major current_node latest_node
+        configured_node_major="$(config-get node-version)"
+        current_node="$(sudo -u ubuntu bash -l -c 'export NVM_DIR="/home/ubuntu/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; node --version 2>/dev/null || echo unknown' 2>/dev/null | tail -1)"
+        latest_node="$(sudo -u ubuntu bash -l -c "export NVM_DIR=\"/home/ubuntu/.nvm\"; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; nvm ls-remote ${configured_node_major} 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1" 2>/dev/null | tail -1)"
+
+        if [ -n "$latest_node" ] && [ "$current_node" != "$latest_node" ]; then
+            log_info "New Node.js v${configured_node_major}.x release available: ${latest_node} (installed: ${current_node}) - upgrading"
+            if upgrade_nodejs >/dev/null; then
+                reinstall_openclaw || log_warn "Failed to reinstall openclaw after Node.js upgrade"
+                updated="true"
+            else
+                log_warn "Node.js auto-upgrade failed - continuing with OpenClaw check"
+            fi
+        fi
+    fi
+
     log_info "Checking upstream for latest openclaw version"
     local latest_version
     latest_version=$(get_latest_openclaw_version)
 
     if [ -z "$latest_version" ]; then
         log_warn "Could not retrieve latest openclaw version from npm registry"
-        return 1
+        [ "$updated" = "true" ] && return 0 || return 1
     fi
 
     local installed_version
@@ -1804,13 +1872,10 @@ check_and_update_openclaw() {
 
     if [ "$installed_version" = "$latest_version" ]; then
         log_info "openclaw is already at the latest version (${latest_version})"
-        return 1
+        [ "$updated" = "true" ] && return 0 || return 1
     fi
 
     log_info "New openclaw version available: ${latest_version} (installed: ${installed_version}) - upgrading"
-
-    local install_method
-    install_method="$(config-get install-method)"
 
     case "$install_method" in
         npm|pnpm)
@@ -1851,7 +1916,7 @@ run_as_user() {
     local cmd="$1"
     sudo -u ubuntu bash -l -c "
         export NVM_DIR=\"/home/ubuntu/.nvm\"
-        [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\" && nvm use \${NODE_VERSION:-24} >/dev/null 2>&1
+        [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\" && nvm use default >/dev/null 2>&1
         export BUN_INSTALL=\"/home/ubuntu/.bun\"
         [ -d \"\$BUN_INSTALL/bin\" ] && export PATH=\"\$BUN_INSTALL/bin:\$PATH\"
         $cmd

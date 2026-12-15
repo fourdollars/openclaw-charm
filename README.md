@@ -478,7 +478,7 @@ juju config openclaw install-pkgs="chrome,tailscale,homebrew"  # or chromium, fi
 |--------|------|---------|-------------|
 | `gateway-port` | int | 18789 | Gateway WebSocket/HTTP port |
 | `gateway-bind` | string | loopback | Bind mode: loopback, lan, or IP |
-| `node-version` | string | 24 | Node.js major version (min 22) |
+| `node-version` | string | 26 | Node.js major version (26 recommended, 24 LTS supported) |
 | `ai-provider` | string | - | AI provider: anthropic, openai, google, bedrock, ollama |
 | `ai-model` | string | - | AI model name |
 | `ai-api-key` | string | - | API key for selected provider |

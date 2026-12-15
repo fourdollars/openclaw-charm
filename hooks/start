@@ -191,7 +191,7 @@ if [ "$ROLE" = "gateway" ]; then
             # Trigger operator device creation by attempting a CLI command
             # This will create the operator device request in pending.json
             log_info "Triggering operator device request via CLI..."
-            sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use ${NODE_VERSION:-24} >/dev/null 2>&1 && openclaw devices list >/dev/null 2>&1" || true
+            sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default >/dev/null 2>&1 && openclaw devices list >/dev/null 2>&1" || true
             
             # Give a moment for the device request to be written to pending.json
             sleep 2

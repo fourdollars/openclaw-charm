@@ -5,7 +5,7 @@
 
 set -e
 
-MAX_WAIT=60
+MAX_WAIT=20
 WAIT_INTERVAL=2
 OPENCLAW_DIR="/home/ubuntu/.openclaw"
 PENDING_FILE="$OPENCLAW_DIR/devices/pending.json"

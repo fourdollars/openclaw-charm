@@ -807,8 +807,8 @@ jobs:
           current_node=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm version default"' | tr -d '\n')
           echo "Current Node.js version: $current_node"
           
-          # Change Node.js version from 24 to 22
-          juju config openclaw node-version=22
+          # Change Node.js version from 26 to 24
+          juju config openclaw node-version=24
           
           # Wait for config-changed (node reinstall) to complete
           juju-wait -v -m test-auto-update -t 300
@@ -824,62 +824,18 @@ jobs:
             exit 1
           fi
           
-          # Verify nvm default changed to v22
+          # Verify nvm default changed to v24
           new_node=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm version default"' | tr -d '\n')
           echo "New Node.js version: $new_node"
           
-          if echo "$new_node" | grep -q "^v22\."; then
-            echo "✓ nvm default correctly changed to v22"
+          if echo "$new_node" | grep -q "^v24\."; then
+            echo "✓ nvm default correctly changed to v24"
           else
-            echo "✗ nvm default did not change to v22 (got: $new_node)"
+            echo "✗ nvm default did not change to v24 (got: $new_node)"
             exit 1
           fi
           
           # Verify openclaw is installed in the new Node.js version
-          openclaw_v22=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 22 && npm list -g openclaw 2>&1"' || echo "not found")
-          echo "OpenClaw in v22: $openclaw_v22"
-          
-          if echo "$openclaw_v22" | grep -q "openclaw@"; then
-            echo "✓ OpenClaw installed in Node.js v22"
-          else
-            echo "✗ OpenClaw not found in Node.js v22"
-            echo "Checking all Node versions for openclaw..."
-            juju ssh openclaw/0 'find /home/ubuntu/.nvm/versions/node -name openclaw -type f'
-            exit 1
-          fi
-          
-          # Verify symlink points to v22
-          symlink=$(juju ssh openclaw/0 'ls -l /usr/local/bin/openclaw')
-          echo "Symlink after node-version change: $symlink"
-          
-          if echo "$symlink" | grep -q "v22\."; then
-            echo "✓ Symlink correctly points to Node.js v22"
-          else
-            echo "✗ Symlink does not point to v22"
-            echo "Symlink: $symlink"
-            exit 1
-          fi
-          
-          echo "=== Testing Node.js version change from 22 to 24 ==="
-          
-          # Change back to v24
-          juju config openclaw node-version=24
-          
-          # Wait for config-changed (node reinstall) to complete
-          juju-wait -v -m test-auto-update -t 300
-          
-          # Verify nvm default changed back to v24
-          final_node=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm version default"' | tr -d '\n')
-          echo "Final Node.js version: $final_node"
-          
-          if echo "$final_node" | grep -q "^v24\."; then
-            echo "✓ nvm default correctly changed back to v24"
-          else
-            echo "✗ nvm default did not change back to v24 (got: $final_node)"
-            exit 1
-          fi
-          
-          # Verify openclaw is installed in v24
           openclaw_v24=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && npm list -g openclaw 2>&1"' || echo "not found")
           echo "OpenClaw in v24: $openclaw_v24"
           
@@ -887,17 +843,61 @@ jobs:
             echo "✓ OpenClaw installed in Node.js v24"
           else
             echo "✗ OpenClaw not found in Node.js v24"
+            echo "Checking all Node versions for openclaw..."
+            juju ssh openclaw/0 'find /home/ubuntu/.nvm/versions/node -name openclaw -type f'
             exit 1
           fi
           
           # Verify symlink points to v24
-          final_symlink=$(juju ssh openclaw/0 'ls -l /usr/local/bin/openclaw')
-          echo "Final symlink: $final_symlink"
+          symlink=$(juju ssh openclaw/0 'ls -l /usr/local/bin/openclaw')
+          echo "Symlink after node-version change: $symlink"
           
-          if echo "$final_symlink" | grep -q "v24\."; then
+          if echo "$symlink" | grep -q "v24\."; then
             echo "✓ Symlink correctly points to Node.js v24"
           else
             echo "✗ Symlink does not point to v24"
+            echo "Symlink: $symlink"
+            exit 1
+          fi
+          
+          echo "=== Testing Node.js version change from 24 to 26 ==="
+          
+          # Change back to v26
+          juju config openclaw node-version=26
+          
+          # Wait for config-changed (node reinstall) to complete
+          juju-wait -v -m test-auto-update -t 300
+          
+          # Verify nvm default changed back to v26
+          final_node=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm version default"' | tr -d '\n')
+          echo "Final Node.js version: $final_node"
+          
+          if echo "$final_node" | grep -q "^v26\."; then
+            echo "✓ nvm default correctly changed back to v26"
+          else
+            echo "✗ nvm default did not change back to v26 (got: $final_node)"
+            exit 1
+          fi
+          
+          # Verify openclaw is installed in v26
+          openclaw_v26=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 26 && npm list -g openclaw 2>&1"' || echo "not found")
+          echo "OpenClaw in v26: $openclaw_v26"
+          
+          if echo "$openclaw_v26" | grep -q "openclaw@"; then
+            echo "✓ OpenClaw installed in Node.js v26"
+          else
+            echo "✗ OpenClaw not found in Node.js v26"
+            exit 1
+          fi
+          
+          # Verify symlink points to v26
+          final_symlink=$(juju ssh openclaw/0 'ls -l /usr/local/bin/openclaw')
+          echo "Final symlink: $final_symlink"
+          
+          if echo "$final_symlink" | grep -q "v26\."; then
+            echo "✓ Symlink correctly points to Node.js v26"
+          else
+            echo "✗ Symlink does not point to v26"
             echo "Symlink: $final_symlink"
             exit 1
           fi
@@ -1673,7 +1673,7 @@ jobs:
         run: |
           juju add-model test-node-version-config
 
-      - name: Deploy with node-version=22
+      - name: Deploy with node-version=24
         run: |
           CHARM_FILE=$(ls openclaw_*.charm | head -1)
           juju deploy ./$CHARM_FILE \
@@ -1681,7 +1681,7 @@ jobs:
             --config ai-provider="anthropic" \
             --config ai-model="claude-sonnet-3-5" \
             --config ai-api-key="test-key" \
-            --config node-version="22"
+            --config node-version="24"
 
       - name: Wait for deployment
         run: |
@@ -1693,39 +1693,12 @@ jobs:
             juju-wait -v -m test-node-version-config -t 600
           }
 
-      - name: Verify Node.js v22 is active
-        run: |
-          node_ver=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm version default"' | tr -d '\r\n')
-          echo "Active Node.js version: $node_ver"
-          if echo "$node_ver" | grep -q "^v22\."; then
-            echo "✓ Node.js v22 is the nvm default"
-          else
-            echo "✗ Expected v22.x, got: $node_ver"
-            exit 1
-          fi
-          symlink=$(juju ssh openclaw/0 'ls -l /usr/local/bin/openclaw')
-          echo "openclaw symlink: $symlink"
-          if echo "$symlink" | grep -q "v22\."; then
-            echo "✓ openclaw symlink points to Node.js v22"
-          else
-            echo "✗ openclaw symlink does not point to v22"
-            exit 1
-          fi
-
-      - name: Switch to node-version=24
-        run: |
-          juju config openclaw node-version=24
-
-      - name: Wait for node-version change to complete
-        run: |
-          juju-wait -v -m test-node-version-config -t 300
-
-      - name: Verify Node.js v24 is active after switch
+      - name: Verify Node.js v24 is active
         run: |
           node_ver=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm version default"' | tr -d '\r\n')
           echo "Active Node.js version: $node_ver"
           if echo "$node_ver" | grep -q "^v24\."; then
-            echo "✓ Node.js v24 is the nvm default after node-version change"
+            echo "✓ Node.js v24 is the nvm default"
           else
             echo "✗ Expected v24.x, got: $node_ver"
             exit 1
@@ -1736,6 +1709,33 @@ jobs:
             echo "✓ openclaw symlink points to Node.js v24"
           else
             echo "✗ openclaw symlink does not point to v24"
+            exit 1
+          fi
+
+      - name: Switch to node-version=26
+        run: |
+          juju config openclaw node-version=26
+
+      - name: Wait for node-version change to complete
+        run: |
+          juju-wait -v -m test-node-version-config -t 300
+
+      - name: Verify Node.js v26 is active after switch
+        run: |
+          node_ver=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm version default"' | tr -d '\r\n')
+          echo "Active Node.js version: $node_ver"
+          if echo "$node_ver" | grep -q "^v26\."; then
+            echo "✓ Node.js v26 is the nvm default after node-version change"
+          else
+            echo "✗ Expected v26.x, got: $node_ver"
+            exit 1
+          fi
+          symlink=$(juju ssh openclaw/0 'ls -l /usr/local/bin/openclaw')
+          echo "openclaw symlink: $symlink"
+          if echo "$symlink" | grep -q "v26\."; then
+            echo "✓ openclaw symlink points to Node.js v26"
+          else
+            echo "✗ openclaw symlink does not point to v26"
             exit 1
           fi
 

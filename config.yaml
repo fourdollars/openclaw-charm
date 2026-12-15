@@ -27,8 +27,8 @@ options:
   
   node-version:
     type: string
-    default: "24"
-    description: Node.js major version to install (minimum 22 required)
+    default: "26"
+    description: Node.js major version to install (26 recommended, 24 LTS supported)
   
   ai-provider:
     type: string

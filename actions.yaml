@@ -67,7 +67,7 @@ upgrade:
       default: "auto"
       description: |
         Upgrade Node.js to the latest patch of the configured major version
-        (node-version config, default 24) via nvm. Defaults to "auto": true
+        (node-version config, default 26) via nvm. Defaults to "auto": true
         when install-method=nvm and version="" or "latest", false otherwise.
         Because nvm global packages are per-node-version, OpenClaw is
         automatically reinstalled in the new version regardless of the
