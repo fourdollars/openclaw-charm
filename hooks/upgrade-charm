@@ -11,6 +11,16 @@ status-set maintenance "Upgrading charm"
 
 ensure_safe_temp_ancestors
 
+ROLE="$(get_unit_role)"
+WAS_GATEWAY_RUNNING="false"
+WAS_NODE_RUNNING="false"
+if is_gateway_running; then
+    WAS_GATEWAY_RUNNING="true"
+fi
+if is_node_running; then
+    WAS_NODE_RUNNING="true"
+fi
+
 INSTALL_METHOD="$(config-get install-method)"
 
 if [ ! -d "/home/ubuntu/.nvm" ] && [ "$INSTALL_METHOD" != "bun" ]; then
@@ -26,6 +36,7 @@ fi
 if ! sudo -u ubuntu bash -l -c "command -v openclaw" >/dev/null 2>&1; then
     log_info "OpenClaw not found in user path - reinstalling"
     OPENCLAW_VERSION="$(config-get version)"
+    stop_active_openclaw_services
     
     case "$INSTALL_METHOD" in
         npm|pnpm)
@@ -86,14 +97,13 @@ else
     log_warn "openclaw-bootstrap-operator script not found in charm files"
 fi
 
-ROLE="$(get_unit_role)"
-
 if [ "$ROLE" = "gateway" ]; then
     create_systemd_service
 else
     create_node_systemd_service
 fi
 
+OPENCLAW_UPDATE_RESTARTED="false"
 if [ "$(config-get auto-update)" = "True" ]; then
     log_info "Auto-update enabled - updating OpenClaw"
     OPENCLAW_VERSION="$(config-get version)"
@@ -106,52 +116,90 @@ if [ "$(config-get auto-update)" = "True" ]; then
     mkdir -p /home/ubuntu/.openclaw
     touch /home/ubuntu/.openclaw/.charm-upgrade-ran-auto-update
     
-    case "$INSTALL_METHOD" in
-        npm|pnpm)
-            npm_package="openclaw"
-            if [ -n "$OPENCLAW_VERSION" ] && [ "$OPENCLAW_VERSION" != "latest" ]; then
-                npm_package="openclaw@${OPENCLAW_VERSION}"
-            fi
-            sudo -u ubuntu bash -l -c "
-                export NVM_DIR=\"/home/ubuntu/.nvm\"
-                [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
-                nvm use $(config-get node-version)
-                npm install -g ${npm_package}
-            "
-            ;;
-        bun)
-            bun_package="openclaw"
-            if [ -n "$OPENCLAW_VERSION" ] && [ "$OPENCLAW_VERSION" != "latest" ]; then
-                bun_package="openclaw@${OPENCLAW_VERSION}"
-            fi
-            sudo -u ubuntu bash -l -c "bun install -g ${bun_package}"
-            ;;
-        source)
-            sudo -u ubuntu bash -l -c "
-                export NVM_DIR=\"/home/ubuntu/.nvm\"
-                [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
-                nvm use $(config-get node-version)
-                cd /home/ubuntu/openclaw && git fetch && git checkout ${OPENCLAW_VERSION} && pnpm install && pnpm build
-            "
-            ;;
-    esac
+    _skip_auto_update="false"
+    if [ "$INSTALL_METHOD" != "source" ] && { [ -z "$OPENCLAW_VERSION" ] || [ "$OPENCLAW_VERSION" = "latest" ]; }; then
+        _latest_ver=$(get_latest_openclaw_version)
+        _installed_ver=$(get_installed_openclaw_version)
+        if [ -n "$_latest_ver" ] && [ "$_latest_ver" = "$_installed_ver" ]; then
+            log_info "OpenClaw is already at latest version (${_installed_ver}) - skipping redundant update"
+            _skip_auto_update="true"
+        fi
+    fi
+
+    _native_updated="false"
+    if [ "$_skip_auto_update" != "true" ] && [ "$ROLE" = "gateway" ] && [ "$INSTALL_METHOD" != "source" ] && { [ -z "$OPENCLAW_VERSION" ] || [ "$OPENCLAW_VERSION" = "latest" ]; } && has_openclaw_resident_launcher; then
+        if try_openclaw_self_update; then
+            _native_updated="true"
+        else
+            log_warn "Native update failed during upgrade-charm - falling back to package manager"
+            export OPENCLAW_UPDATE_RESTARTED="false"
+        fi
+    fi
+
+    if [ "$_skip_auto_update" != "true" ] && [ "$_native_updated" != "true" ]; then
+        stop_active_openclaw_services
+        case "$INSTALL_METHOD" in
+            npm|pnpm)
+                npm_package="openclaw"
+                if [ -n "$OPENCLAW_VERSION" ] && [ "$OPENCLAW_VERSION" != "latest" ]; then
+                    npm_package="openclaw@${OPENCLAW_VERSION}"
+                fi
+                sudo -u ubuntu bash -l -c "
+                    export NVM_DIR=\"/home/ubuntu/.nvm\"
+                    [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
+                    nvm use $(config-get node-version)
+                    npm install -g ${npm_package}
+                "
+                ;;
+            bun)
+                bun_package="openclaw"
+                if [ -n "$OPENCLAW_VERSION" ] && [ "$OPENCLAW_VERSION" != "latest" ]; then
+                    bun_package="openclaw@${OPENCLAW_VERSION}"
+                fi
+                sudo -u ubuntu bash -l -c "bun install -g ${bun_package}"
+                ;;
+            source)
+                sudo -u ubuntu bash -l -c "
+                    export NVM_DIR=\"/home/ubuntu/.nvm\"
+                    [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
+                    nvm use $(config-get node-version)
+                    cd /home/ubuntu/openclaw && git fetch && git checkout ${OPENCLAW_VERSION} && pnpm install && pnpm build
+                "
+                ;;
+        esac
+    fi
     
     update_openclaw_symlink
+
+    INSTALLED_VERSION_FILE="/home/ubuntu/.openclaw/.installed-version"
+    if [ -n "$OPENCLAW_VERSION" ] && [ "$OPENCLAW_VERSION" != "latest" ]; then
+        echo "$OPENCLAW_VERSION" > "$INSTALLED_VERSION_FILE"
+    else
+        echo "latest" > "$INSTALLED_VERSION_FILE"
+    fi
+    chown ubuntu:ubuntu "$INSTALLED_VERSION_FILE"
     
-    INSTALLED_VERSION=$(sudo -u ubuntu bash -l -c "
-        export NVM_DIR=\"/home/ubuntu/.nvm\"
-        [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
-        export BUN_INSTALL=\"/home/ubuntu/.bun\"
-        [ -d \"\$BUN_INSTALL/bin\" ] && export PATH=\"\$BUN_INSTALL/bin:\$PATH\"
-        timeout 5 openclaw --version 2>/dev/null
-    " || echo "unknown")
-    log_info "OpenClaw updated to version $INSTALLED_VERSION"
+    INSTALLED_VERSION=$(get_installed_openclaw_version)
+    log_info "OpenClaw updated to version ${INSTALLED_VERSION:-unknown}"
 fi
 
 if [ "$ROLE" = "gateway" ]; then
     update_config
-    if is_gateway_running; then
-        log_info "Gateway service already running - restarting after upgrade"
+    if [ "$OPENCLAW_UPDATE_RESTARTED" = "true" ] && is_gateway_running; then
+        log_info "Gateway service already restarted by native updater"
+        port="$(config-get gateway-port)"
+        ip=$(get_unit_ip)
+        url="http://${ip}:${port}"
+
+        if validate_config; then
+            status-set active "Gateway: $url (upgraded)"
+            log_info "Charm upgraded successfully with valid configuration"
+        else
+            status-set blocked "OpenClaw running but configuration incomplete (missing API keys)"
+            log_warn "Charm upgraded but requires valid configuration"
+        fi
+    elif [ "$WAS_GATEWAY_RUNNING" = "true" ] || is_gateway_running; then
+        log_info "Gateway service was running - restarting after upgrade"
         if restart_openclaw; then
             port="$(config-get gateway-port)"
             ip=$(get_unit_ip)
@@ -196,8 +244,8 @@ else
         rm -f /home/ubuntu/.openclaw/openclaw.json
     fi
     
-    if is_node_running; then
-        log_info "Node service already running - restarting after upgrade"
+    if [ "$WAS_NODE_RUNNING" = "true" ] || is_node_running; then
+        log_info "Node service was running - restarting after upgrade"
         if restart_openclaw_node; then
             status-set active "Node - connected to gateway (upgraded)"
         else

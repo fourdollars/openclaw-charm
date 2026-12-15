@@ -203,7 +203,7 @@ install_nodejs() {
         nvm install ${node_version}
         nvm alias default ${node_version}
         nvm use default
-    "
+    " >&2
     
     # Verify installation
     local installed_version
@@ -274,9 +274,19 @@ upgrade_nodejs() {
         export NVM_DIR=\"$nvm_dir\"
         [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
         nvm install ${latest_patch}
+    " >&2
+
+    # Stop running OpenClaw services before switching default / uninstalling the old
+    # Node.js version so files are never removed out from under a running process.
+    stop_active_openclaw_services
+
+    sudo -u ubuntu bash -l -c "
+        set -e
+        export NVM_DIR=\"$nvm_dir\"
+        [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
         nvm alias default ${node_version}
         nvm use default
-    "
+    " >&2
 
     after_version="$(sudo -u ubuntu bash -l -c "
         export NVM_DIR=\"$nvm_dir\"
@@ -297,8 +307,8 @@ upgrade_nodejs() {
             | grep -oE 'v${node_version}[0-9.]*' \
             | grep -v '${after_version}' \
             | while read -r old; do
-                echo \"Uninstalling old Node.js \$old\"
-                nvm uninstall \"\$old\" || true
+                echo \"Uninstalling old Node.js \$old\" >&2
+                nvm uninstall \"\$old\" >&2 || true
               done
     " || log_warn "Failed during cleanup of old Node.js v${node_version}.x versions — continuing"
 
@@ -559,6 +569,38 @@ ensure_pkgs_installed() {
     done
 }
 
+# Ensure systemd user service directories, drop-in directories, drop-in files,
+# and gateway.systemd.env are owned by ubuntu and not group/world-writable.
+# Ubuntu's default umask 0002 creates 0775/0664 artifacts, which OpenClaw's
+# updater refuses with `SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions]`.
+ensure_safe_service_permissions() {
+    local dir file
+    for dir in /home/ubuntu/.config /home/ubuntu/.config/systemd /home/ubuntu/.config/systemd/user; do
+        if [ -d "$dir" ]; then
+            chown ubuntu:ubuntu "$dir"
+            chmod go-w "$dir"
+        fi
+    done
+
+    for dir in /home/ubuntu/.config/systemd/user/openclaw-*.service.d; do
+        if [ -d "$dir" ]; then
+            chown ubuntu:ubuntu "$dir"
+            chmod 700 "$dir"
+            for file in "$dir"/*.conf; do
+                if [ -f "$file" ]; then
+                    chown ubuntu:ubuntu "$file"
+                    chmod go-w "$file"
+                fi
+            done
+        fi
+    done
+
+    if [ -f /home/ubuntu/.openclaw/gateway.systemd.env ]; then
+        chown ubuntu:ubuntu /home/ubuntu/.openclaw/gateway.systemd.env
+        chmod go-w /home/ubuntu/.openclaw/gateway.systemd.env
+    fi
+}
+
 # Ensure OpenClaw temp workspace ancestors (~/.cache, ~/.openclaw, ~/.openclaw/tmp)
 # are owned by ubuntu and not group/world-writable without a sticky bit.
 # Ubuntu's default umask 0002 creates 0775 directories, which OpenClaw >= 2026.11.4
@@ -575,6 +617,7 @@ ensure_safe_temp_ancestors() {
         chown ubuntu:ubuntu /home/ubuntu/.cache/openclaw
         chmod 700 /home/ubuntu/.cache/openclaw
     fi
+    ensure_safe_service_permissions
 }
 
 # Ensure environment file exists (required by systemd service)
@@ -1039,10 +1082,18 @@ create_systemd_service() {
     local service_dir="/home/ubuntu/.config/systemd/user"
     local service_file="$service_dir/openclaw-gateway.service"
     local exec_start
-    
+
+    if [ -f "$service_file" ] && grep -q "OPENCLAW_SERVICE_MARKER=openclaw" "$service_file" 2>/dev/null; then
+        log_info "Preserving OpenClaw-managed systemd service file: $service_file"
+        ensure_safe_service_permissions
+        loginctl enable-linger ubuntu || log_warn "Failed to enable lingering for ubuntu user"
+        return 0
+    fi
+
     log_info "Creating systemd user service for OpenClaw Gateway"
-    
+
     sudo -u ubuntu bash -l -c "mkdir -p $service_dir"
+    ensure_safe_service_permissions
     
     if [ -d "/home/ubuntu/.nvm" ]; then
         exec_start="/home/ubuntu/.nvm/nvm-exec openclaw gateway --verbose"
@@ -1109,10 +1160,18 @@ create_node_systemd_service() {
     local service_dir="/home/ubuntu/.config/systemd/user"
     local service_file="$service_dir/openclaw-node.service"
     local exec_start
-    
+
+    if [ -f "$service_file" ] && grep -q "OPENCLAW_SERVICE_MARKER=openclaw" "$service_file" 2>/dev/null; then
+        log_info "Preserving OpenClaw-managed Node systemd service file: $service_file"
+        ensure_safe_service_permissions
+        loginctl enable-linger ubuntu || log_warn "Failed to enable lingering for ubuntu user"
+        return 0
+    fi
+
     log_info "Creating OpenClaw Node systemd user service"
-    
+
     sudo -u ubuntu bash -l -c "mkdir -p $service_dir"
+    ensure_safe_service_permissions
     
     if [ -d "/home/ubuntu/.nvm" ]; then
         exec_start="/home/ubuntu/.nvm/nvm-exec openclaw node run"
@@ -1216,8 +1275,10 @@ update_node_service_token() {
 Environment="OPENCLAW_GATEWAY_TOKEN=${gateway_token}"
 EOF
     
-    chown ubuntu:ubuntu "$override_file"
-    chmod 644 "$override_file"
+    chown ubuntu:ubuntu "$override_dir" "$override_file"
+    chmod 700 "$override_dir"
+    chmod 600 "$override_file"
+    ensure_safe_service_permissions
     
     log_info "Gateway token set in systemd drop-in: $override_file"
 }
@@ -1305,11 +1366,11 @@ gateway_needs_doctor_fix() {
         | grep -qE 'openclaw doctor --fix|schema version'
 }
 
-# Returns 0 if the gateway failed because a temp root ancestor has unsafe group/world write bits.
+# Returns 0 if the gateway failed because a temp root ancestor or service definition path has unsafe group/world write bits.
 gateway_needs_temp_ancestor_fix() {
     run_systemctl_user show openclaw-gateway.service -p ActiveState --value 2>/dev/null | grep -q '^failed' || return 1
     sudo -u ubuntu bash -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u openclaw-gateway -n 200 --no-pager 2>/dev/null' \
-        | grep -qE 'No safe OpenClaw temp root is available|Temp workspace ancestor .* is group/world writable'
+        | grep -qE 'No safe OpenClaw temp root is available|Temp workspace ancestor .* is group/world writable|unsafe-permissions|SERVICE_DEFINITION_UNKNOWN'
 }
 
 restart_openclaw() {
@@ -1597,6 +1658,11 @@ update_node_current_and_services() {
         return 0
     fi
 
+    # Remove dangling legacy symlink inside versions/node if present
+    if [ -L "${nvm_dir}/versions/node/current" ] && [ ! -e "${nvm_dir}/versions/node/current" ]; then
+        rm -f "${nvm_dir}/versions/node/current"
+    fi
+
     ln -sfn "${nvm_dir}/versions/node/${target_version}" "${nvm_dir}/current"
     chown -h ubuntu:ubuntu "${nvm_dir}/current" 2>/dev/null || true
 
@@ -1653,6 +1719,9 @@ update_openclaw_symlink() {
                 
                 if [ -n "$nvm_node_version" ] && [ -f "/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin/openclaw" ]; then
                     update_node_current_and_services "$nvm_node_version"
+                    if [ -x "/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin/node" ]; then
+                        ln -sf "/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin/node" /usr/local/bin/node
+                    fi
                     ln -sf "/home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin/openclaw" /usr/local/bin/openclaw
                     log_info "Updated symlink for openclaw at /usr/local/bin/openclaw -> /home/ubuntu/.nvm/versions/node/${nvm_node_version}/bin/openclaw"
                 else
@@ -1681,6 +1750,9 @@ update_openclaw_symlink() {
 # secrets can be passed via stdin instead of argv.
 run_openclaw_cli() {
     sudo -u ubuntu bash -l -c '
+        uid="$(id -u)"
+        export XDG_RUNTIME_DIR="/run/user/${uid}"
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus"
         export NVM_DIR="/home/ubuntu/.nvm"
         [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
         export BUN_INSTALL="/home/ubuntu/.bun"
@@ -1703,7 +1775,11 @@ configure_model_auth_profile() {
     fi
 
     log_info "Configuring auth profile '$profile_id' for provider: $provider"
+    # Multi-agent OpenClaw deployments require --agent <id>; fall back to omitting
+    # --agent for older OpenClaw releases that do not support that flag.
     if ! printf '%s' "$key" | run_openclaw_cli models auth paste-api-key \
+        --agent main --provider "$provider" --profile-id "$profile_id" >/dev/null 2>&1 \
+        && ! printf '%s' "$key" | run_openclaw_cli models auth paste-api-key \
         --provider "$provider" --profile-id "$profile_id" >/dev/null 2>&1; then
         log_warn "Failed to configure auth profile '$profile_id' for provider $provider via 'openclaw models auth paste-api-key'"
     fi
@@ -1726,6 +1802,63 @@ get_installed_openclaw_version() {
     " 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?' | head -1 || true
 }
 
+# Stop active OpenClaw user services before mutating Node.js or OpenClaw files on disk.
+stop_active_openclaw_services() {
+    if is_gateway_running; then
+        stop_openclaw
+    fi
+    if is_node_running; then
+        stop_openclaw_node
+    fi
+}
+
+# Returns 0 if OpenClaw is already running a self-update (CLI, Control UI, or auto-update campaign).
+is_openclaw_update_in_progress() {
+    if pgrep -u ubuntu -f 'openclaw(\.mjs)? update(\s|$)|managedUpdateHandoff' >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local db_file="/home/ubuntu/.openclaw/state/openclaw.sqlite"
+    if [ -f "$db_file" ] && command -v sqlite3 >/dev/null 2>&1; then
+        local active_runs
+        active_runs=$(sudo -u ubuntu timeout 3 sqlite3 "file:${db_file}?mode=ro" \
+            "SELECT COUNT(*) FROM update_runs WHERE phase != 'finished' AND updated_at_ms > (strftime('%s','now') - 900) * 1000;" 2>/dev/null || echo "0")
+        if [ "${active_runs:-0}" -gt 0 ] 2>/dev/null; then
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+# Returns 0 if OpenClaw is using its immutable resident release launcher (~/.openclaw/git-install).
+has_openclaw_resident_launcher() {
+    [ -f "/home/ubuntu/.openclaw/git-install/openclaw-launcher.mjs" ]
+}
+
+# Attempt to update OpenClaw via its native `openclaw update --yes` command.
+# Sets OPENCLAW_UPDATE_RESTARTED="true" if the native updater restarted the gateway.
+try_openclaw_self_update() {
+    export OPENCLAW_UPDATE_RESTARTED="false"
+    ensure_safe_temp_ancestors
+
+    if is_openclaw_update_in_progress; then
+        log_info "OpenClaw native update already in progress - skipping duplicate update"
+        return 1
+    fi
+
+    log_info "Updating OpenClaw via native 'openclaw update --yes'"
+    if run_openclaw_cli update --yes --timeout 600 >&2; then
+        if is_gateway_running; then
+            OPENCLAW_UPDATE_RESTARTED="true"
+        fi
+        return 0
+    fi
+
+    log_warn "Native 'openclaw update --yes' did not complete cleanly"
+    return 1
+}
+
 # Uninstall and reinstall OpenClaw from scratch using the configured install method.
 # Useful when the installation is broken after a failed upgrade.
 reinstall_openclaw() {
@@ -1740,6 +1873,8 @@ reinstall_openclaw() {
     fi
 
     log_info "Reinstalling OpenClaw from scratch (method: $install_method, target: $install_target)"
+
+    stop_active_openclaw_services
 
     # Remove existing symlink
     rm -f /usr/local/bin/openclaw
@@ -1815,6 +1950,9 @@ check_and_update_openclaw() {
     local stamp_file="/home/ubuntu/.openclaw/.last-update-check"
     local now interval elapsed
 
+    export OPENCLAW_UPDATE_RESTARTED="false"
+    ensure_safe_temp_ancestors
+
     now=$(date +%s)
     interval=86400
 
@@ -1826,6 +1964,11 @@ check_and_update_openclaw() {
             log_debug "Last update check was ${elapsed}s ago - skipping (interval ${interval}s)"
             return 1
         fi
+    fi
+
+    if is_openclaw_update_in_progress; then
+        log_info "OpenClaw update already in progress - skipping charm auto-update check"
+        return 1
     fi
 
     # Write timestamp before the network call so a transient failure still
@@ -1876,6 +2019,21 @@ check_and_update_openclaw() {
     fi
 
     log_info "New openclaw version available: ${latest_version} (installed: ${installed_version}) - upgrading"
+
+    if [ "$install_method" != "source" ] && has_openclaw_resident_launcher; then
+        if try_openclaw_self_update; then
+            local new_version
+            new_version=$(get_installed_openclaw_version)
+            log_info "openclaw updated via native updater to version: ${new_version}"
+            return 0
+        fi
+        log_warn "Falling back to package manager install for openclaw update"
+        export OPENCLAW_UPDATE_RESTARTED="false"
+    fi
+
+    # Stop running OpenClaw services before replacing files on disk so dynamic
+    # module/worker loads never hit ERR_MODULE_NOT_FOUND mid-install.
+    stop_active_openclaw_services
 
     case "$install_method" in
         npm|pnpm)

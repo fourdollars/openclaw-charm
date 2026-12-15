@@ -22,6 +22,16 @@ fi
 log_info "Starting system upgrade (reinstall-openclaw=$REINSTALL_OPENCLAW, upgrade-node=$UPGRADE_NODE, skip-reboot=$SKIP_REBOOT)..."
 action-set status="running apt-get update and full-upgrade"
 
+WAS_GATEWAY_RUNNING="false"
+WAS_NODE_RUNNING="false"
+if is_gateway_running; then
+    WAS_GATEWAY_RUNNING="true"
+fi
+if is_node_running; then
+    WAS_NODE_RUNNING="true"
+fi
+OPENCLAW_UPDATE_RESTARTED="false"
+
 export DEBIAN_FRONTEND=noninteractive
 sudo apt-get update
 sudo apt-get -yq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" full-upgrade
@@ -72,12 +82,18 @@ fi
 if [ "$SKIP_REBOOT" = "true" ]; then
     # Restart active service when skipping reboot so it picks up upgraded Node.js / OpenClaw
     ROLE="$(get_unit_role)"
-    if [ "$ROLE" = "gateway" ] && is_gateway_running; then
-        action-set status="restarting openclaw-gateway"
-        restart_openclaw || log_warn "Failed to restart openclaw-gateway after upgrade"
-    elif [ "$ROLE" = "node" ] && is_node_running; then
-        action-set status="restarting openclaw-node"
-        restart_openclaw_node || log_warn "Failed to restart openclaw-node after upgrade"
+    if [ "$ROLE" = "gateway" ]; then
+        if [ "${OPENCLAW_UPDATE_RESTARTED:-false}" = "true" ] && is_gateway_running; then
+            log_info "openclaw-gateway already restarted by native updater"
+        elif [ "$WAS_GATEWAY_RUNNING" = "true" ] || is_gateway_running; then
+            action-set status="restarting openclaw-gateway"
+            restart_openclaw || log_warn "Failed to restart openclaw-gateway after upgrade"
+        fi
+    elif [ "$ROLE" = "node" ]; then
+        if [ "$WAS_NODE_RUNNING" = "true" ] || is_node_running; then
+            action-set status="restarting openclaw-node"
+            restart_openclaw_node || log_warn "Failed to restart openclaw-node after upgrade"
+        fi
     fi
     log_info "System upgrade complete. Skipping reboot as requested."
     action-set result="System upgraded (reboot skipped)"

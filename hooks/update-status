@@ -6,6 +6,7 @@ CHARM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$CHARM_DIR/hooks/common.sh"
 
 ROLE="$(get_unit_role)"
+ensure_safe_temp_ancestors
 
 if [ "$ROLE" = "gateway" ]; then
     # Check service state - accept both 'active' and 'activating' as valid
@@ -37,8 +38,12 @@ if [ "$ROLE" = "gateway" ]; then
             _version="$(config-get version)"
             if [ -z "$_version" ] || [ "$_version" = "latest" ]; then
                 if check_and_update_openclaw; then
-                    log_info "openclaw updated - restarting gateway service"
-                    restart_openclaw || true
+                    if [ "${OPENCLAW_UPDATE_RESTARTED:-false}" != "true" ] || ! is_gateway_running; then
+                        log_info "openclaw updated - restarting gateway service"
+                        restart_openclaw || true
+                    else
+                        log_info "openclaw updated and gateway restarted by native updater"
+                    fi
                 fi
             fi
         fi

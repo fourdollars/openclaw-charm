@@ -73,6 +73,10 @@ if [ "$ROLE" = "gateway" ]; then
     INSTALL_TARGET="openclaw@latest"
     INSTALL_REASON=""
     NODE_VERSION_CHANGED="false"
+    WAS_GATEWAY_RUNNING="false"
+    if is_gateway_running; then
+        WAS_GATEWAY_RUNNING="true"
+    fi
 
     if [ "$INSTALL_METHOD" != "bun" ]; then
         CURRENT_NODE_VERSION=$(sudo -u ubuntu bash -l -c 'export NVM_DIR="/home/ubuntu/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; node --version 2>/dev/null' | tail -n 1 | cut -d'.' -f1 | sed 's/v//')
@@ -81,6 +85,7 @@ if [ "$ROLE" = "gateway" ]; then
         
         if [ "$CURRENT_NODE_VERSION" != "$CONFIGURED_NODE_VERSION" ]; then
             log_info "Node.js version changed ($CURRENT_NODE_VERSION -> $CONFIGURED_NODE_VERSION) - reinstalling Node.js"
+            stop_active_openclaw_services
             install_nodejs
             NEEDS_OPENCLAW_INSTALL="true"
             INSTALL_REASON="Node.js version changed"
@@ -121,44 +126,57 @@ if [ "$ROLE" = "gateway" ]; then
 
     if [ "$NEEDS_OPENCLAW_INSTALL" = "true" ]; then
         log_info "Reinstalling openclaw: $INSTALL_REASON"
-        case "$INSTALL_METHOD" in
-            npm|pnpm)
-                sudo -u ubuntu bash -l -c "
-                    export NVM_DIR=\"/home/ubuntu/.nvm\"
-                    [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
-                    nvm use $(config-get node-version)
-                    npm install -g ${INSTALL_TARGET}
-                "
+        _native_updated="false"
+        if [ "$NODE_VERSION_CHANGED" != "true" ] && [ "$INSTALL_METHOD" != "source" ] && { [ -z "$OPENCLAW_VERSION" ] || [ "$OPENCLAW_VERSION" = "latest" ]; } && has_openclaw_resident_launcher; then
+            if try_openclaw_self_update; then
+                _native_updated="true"
                 update_openclaw_symlink
-                ;;
-            bun)
-                sudo -u ubuntu bash -l -c "bun install -g ${INSTALL_TARGET}"
-                update_openclaw_symlink
-                ;;
-            source)
-                source_target="main"
-                if [ -n "$OPENCLAW_VERSION" ] && [ "$OPENCLAW_VERSION" != "latest" ]; then
-                    source_target="$OPENCLAW_VERSION"
-                fi
-                # If node version changed but no version update, just re-build on new node
-                if [ "$NODE_VERSION_CHANGED" = "true" ] && [ "$INSTALL_REASON" = "Node.js version changed" ]; then
+            else
+                log_warn "Native update failed during config-changed - falling back to package manager"
+            fi
+        fi
+
+        if [ "$_native_updated" != "true" ]; then
+            stop_active_openclaw_services
+            case "$INSTALL_METHOD" in
+                npm|pnpm)
                     sudo -u ubuntu bash -l -c "
                         export NVM_DIR=\"/home/ubuntu/.nvm\"
                         [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
                         nvm use $(config-get node-version)
-                        cd /home/ubuntu/openclaw && pnpm install && pnpm build
+                        npm install -g ${INSTALL_TARGET}
                     "
-                else
-                    sudo -u ubuntu bash -l -c "
-                        export NVM_DIR=\"/home/ubuntu/.nvm\"
-                        [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
-                        nvm use $(config-get node-version)
-                        cd /home/ubuntu/openclaw && git fetch && git checkout ${source_target} && git pull && pnpm install && pnpm build
-                    "
-                fi
-                update_openclaw_symlink
-                ;;
-        esac
+                    update_openclaw_symlink
+                    ;;
+                bun)
+                    sudo -u ubuntu bash -l -c "bun install -g ${INSTALL_TARGET}"
+                    update_openclaw_symlink
+                    ;;
+                source)
+                    source_target="main"
+                    if [ -n "$OPENCLAW_VERSION" ] && [ "$OPENCLAW_VERSION" != "latest" ]; then
+                        source_target="$OPENCLAW_VERSION"
+                    fi
+                    # If node version changed but no version update, just re-build on new node
+                    if [ "$NODE_VERSION_CHANGED" = "true" ] && [ "$INSTALL_REASON" = "Node.js version changed" ]; then
+                        sudo -u ubuntu bash -l -c "
+                            export NVM_DIR=\"/home/ubuntu/.nvm\"
+                            [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
+                            nvm use $(config-get node-version)
+                            cd /home/ubuntu/openclaw && pnpm install && pnpm build
+                        "
+                    else
+                        sudo -u ubuntu bash -l -c "
+                            export NVM_DIR=\"/home/ubuntu/.nvm\"
+                            [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"
+                            nvm use $(config-get node-version)
+                            cd /home/ubuntu/openclaw && git fetch && git checkout ${source_target} && git pull && pnpm install && pnpm build
+                        "
+                    fi
+                    update_openclaw_symlink
+                    ;;
+            esac
+        fi
         
         mkdir -p /home/ubuntu/.openclaw
         if [ -n "$OPENCLAW_VERSION" ] && [ "$OPENCLAW_VERSION" != "latest" ]; then
@@ -183,7 +201,7 @@ if [ "$ROLE" = "gateway" ]; then
         open-port "$NEW_PORT/tcp"
     fi
     
-    if run_systemctl_user is-active --quiet openclaw-gateway.service; then
+    if [ "$WAS_GATEWAY_RUNNING" = "true" ] || run_systemctl_user is-active --quiet openclaw-gateway.service; then
         log_info "Restarting Gateway to apply configuration changes"
         if restart_openclaw; then
             bind="$(config-get gateway-bind)"
