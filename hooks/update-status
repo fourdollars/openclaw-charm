@@ -82,7 +82,7 @@ if [ "$ROLE" = "gateway" ]; then
         if [ ! -f "$marker" ]; then
             touch "$marker"
             log_info "Gateway failed due to pending migration - running doctor --fix"
-            if restart_openclaw; then
+            if restart_openclaw_with_doctor_fix; then
                 rm -f "$marker"
                 port="$(config-get gateway-port)"
                 bind="$(config-get gateway-bind)"

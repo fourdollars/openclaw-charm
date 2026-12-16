@@ -462,34 +462,34 @@ jobs:
 
       - name: Inject user-managed field and channel property into openclaw.json
         run: |
-          juju ssh openclaw/0 'jq '\''.user_custom_field = "preserve-me-12345" | .channels.telegram.custom_prop = "preserve-me-6789"'\'' \
+          juju ssh openclaw/0 'jq '\''.agents.defaults.maxConcurrent = 4 | .channels.telegram.historyLimit = 42'\'' \
             /home/ubuntu/.openclaw/openclaw.json > /tmp/oc.tmp && \
             mv /tmp/oc.tmp /home/ubuntu/.openclaw/openclaw.json'
-          echo "✓ Injected user_custom_field and telegram.custom_prop into openclaw.json"
+          echo "✓ Injected agents.defaults.maxConcurrent and channels.telegram.historyLimit into openclaw.json"
 
       - name: Trigger config-changed via juju config update
         run: |
           juju config openclaw log-level=debug telegram-bot-token="654321:NEW-TOKEN"
-          sleep 30
+          juju-wait -v -m test-config-preservation -t 300
           juju config openclaw log-level=info
-          sleep 30
+          juju-wait -v -m test-config-preservation -t 300
 
       - name: Verify user field, channel property and gateway token survive config-changed
         run: |
           config=$(juju ssh openclaw/0 'cat /home/ubuntu/.openclaw/openclaw.json')
 
-          custom=$(echo "$config" | jq -r '.user_custom_field')
-          echo "user_custom_field after config-changed: $custom"
-          if [ "$custom" = "preserve-me-12345" ]; then
+          custom=$(echo "$config" | jq -r '.agents.defaults.maxConcurrent')
+          echo "agents.defaults.maxConcurrent after config-changed: $custom"
+          if [ "$custom" = "4" ]; then
             echo "✓ User-managed field preserved across config-changed"
           else
             echo "✗ User-managed field was lost (got: $custom)"
             exit 1
           fi
 
-          chan_custom=$(echo "$config" | jq -r '.channels.telegram.custom_prop')
-          echo "channels.telegram.custom_prop after config-changed: $chan_custom"
-          if [ "$chan_custom" = "preserve-me-6789" ]; then
+          chan_custom=$(echo "$config" | jq -r '.channels.telegram.historyLimit')
+          echo "channels.telegram.historyLimit after config-changed: $chan_custom"
+          if [ "$chan_custom" = "42" ]; then
             echo "✓ Custom channel property preserved across config-changed"
           else
             echo "✗ Custom channel property was lost (got: $chan_custom)"
@@ -516,7 +516,7 @@ jobs:
       - name: Clear control-ui-allowed-origins and verify default gateway URL
         run: |
           juju config openclaw control-ui-allowed-origins=""
-          sleep 30
+          juju-wait -v -m test-config-preservation -t 300
           config=$(juju ssh openclaw/0 'cat /home/ubuntu/.openclaw/openclaw.json')
           origins=$(echo "$config" | jq -r '.gateway.controlUi.allowedOrigins[0]')
           port=$(juju config openclaw gateway-port)
@@ -557,18 +557,18 @@ jobs:
             exit 1
           fi
 
-          custom_restart=$(echo "$config" | jq -r '.user_custom_field')
-          echo "user_custom_field after restart: $custom_restart"
-          if [ "$custom_restart" = "preserve-me-12345" ]; then
+          custom_restart=$(echo "$config" | jq -r '.agents.defaults.maxConcurrent')
+          echo "agents.defaults.maxConcurrent after restart: $custom_restart"
+          if [ "$custom_restart" = "4" ]; then
             echo "✓ User-managed field preserved across container restart"
           else
             echo "✗ User-managed field lost after restart (got: $custom_restart)"
             exit 1
           fi
 
-          chan_custom_restart=$(echo "$config" | jq -r '.channels.telegram.custom_prop')
-          echo "channels.telegram.custom_prop after restart: $chan_custom_restart"
-          if [ "$chan_custom_restart" = "preserve-me-6789" ]; then
+          chan_custom_restart=$(echo "$config" | jq -r '.channels.telegram.historyLimit')
+          echo "channels.telegram.historyLimit after restart: $chan_custom_restart"
+          if [ "$chan_custom_restart" = "42" ]; then
             echo "✓ Custom channel property preserved across container restart"
           else
             echo "✗ Custom channel property lost after restart (got: $chan_custom_restart)"
@@ -639,7 +639,7 @@ jobs:
         run: |
           CHARM_FILE=$(ls openclaw_*.charm | head -1)
           juju refresh openclaw --path ./$CHARM_FILE
-          sleep 60  # Give upgrade-charm hook time to complete
+          juju-wait -v -m test-upgrade -t 300
       
       - name: Verify upgrade success
         run: |
@@ -710,7 +710,7 @@ jobs:
       - name: Verify initial version installed
         run: |
           # Check openclaw version
-          initial_version=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw --version 2>&1 | tail -1"' || echo "unknown")
+          initial_version=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default && openclaw --version 2>&1 | tail -1"' || echo "unknown")
           echo "Initial OpenClaw version: $initial_version"
           
           if [ "$initial_version" = "2026.2.6-3" ]; then
@@ -747,7 +747,7 @@ jobs:
           '
           
           # Get updated version
-          updated_version=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw --version 2>&1 | tail -1"' || echo "unknown")
+          updated_version=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default && openclaw --version 2>&1 | tail -1"' || echo "unknown")
           echo "Updated OpenClaw version: $updated_version"
           
           # Verify it's newer than initial version (or at least different)
@@ -801,7 +801,7 @@ jobs:
       
       - name: Test Node.js version change with auto-update
         run: |
-          echo "=== Testing Node.js version change from 24 to 22 ==="
+          echo "=== Testing Node.js version change from 26 to 24 ==="
           
           # Get current Node.js version
           current_node=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm version default"' | tr -d '\n')
@@ -945,7 +945,7 @@ jobs:
           juju debug-log --replay --no-tail --limit 500
           
           echo "=== OpenClaw Version ==="
-          juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw --version"' || true
+          juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default && openclaw --version"' || true
           
           echo "=== Node.js Versions ==="
           juju ssh openclaw/0 'ls -la /home/ubuntu/.nvm/versions/node/' || true
@@ -1117,7 +1117,7 @@ jobs:
           echo "=== Testing browser start ==="
           
           # Start the browser
-          browser_start_output=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw browser start"' 2>&1 || echo "FAILED")
+          browser_start_output=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default >/dev/null && openclaw browser start"' 2>&1 || echo "FAILED")
           echo "Browser start output: $browser_start_output"
           
           if echo "$browser_start_output" | grep -qE "(Browser started|already running|successfully)"; then
@@ -1131,7 +1131,7 @@ jobs:
           sleep 5
           
           # Check browser status
-          browser_status=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw browser status"' 2>&1 || echo "FAILED")
+          browser_status=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default >/dev/null && openclaw browser status"' 2>&1 || echo "FAILED")
           echo "Browser status output: $browser_status"
           
           if echo "$browser_status" | grep -qE "(running|active|started|Browser:.*running)"; then
@@ -1142,7 +1142,7 @@ jobs:
             
             # Check for common issues
             echo "=== Debugging browser start failure ==="
-            juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && which google-chrome"' || echo "Chrome binary not found"
+            juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default >/dev/null && which google-chrome"' || echo "Chrome binary not found"
             juju ssh openclaw/0 'sudo -u ubuntu bash -l -c "google-chrome --version"' || echo "Chrome version check failed"
             juju ssh openclaw/0 'ls -la /etc/apparmor.d/disable/' || echo "AppArmor disable dir check failed"
             
@@ -1182,7 +1182,7 @@ jobs:
           fi
           
           # Verify browser status shows it's stopped or not running
-          browser_status_disabled=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw browser status"' 2>&1 || echo "NOT_RUNNING")
+          browser_status_disabled=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default >/dev/null && openclaw browser status"' 2>&1 || echo "NOT_RUNNING")
           echo "Browser status after disable: $browser_status_disabled"
           
           if echo "$browser_status_disabled" | grep -qE "(stopped|inactive|not running|disabled)"; then
@@ -1228,12 +1228,12 @@ jobs:
           fi
           
           # Verify browser can start again after re-enabling
-          browser_start_again=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw browser start"' 2>&1 || echo "FAILED")
+          browser_start_again=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default >/dev/null && openclaw browser start"' 2>&1 || echo "FAILED")
           echo "Browser start after re-enable: $browser_start_again"
           
           sleep 5
           
-          browser_status_reenabled=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw browser status"' 2>&1 || echo "FAILED")
+          browser_status_reenabled=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default >/dev/null && openclaw browser status"' 2>&1 || echo "FAILED")
           echo "Browser status after re-enable: $browser_status_reenabled"
           
           if echo "$browser_status_reenabled" | grep -qE "(running|active|started|Browser:.*running)"; then
@@ -1412,11 +1412,11 @@ jobs:
           fi
           
           # Verify OpenClaw is installed
-          juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && which openclaw"'
+          juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default && which openclaw"'
           echo "✓ OpenClaw binary installed"
           
           # Verify version
-          version=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && openclaw --version 2>&1 | tail -1"')
+          version=$(juju ssh openclaw/0 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default && openclaw --version 2>&1 | tail -1"')
           echo "OpenClaw version: $version"
           
           # Check that config files were NOT auto-generated by charm
@@ -1473,7 +1473,7 @@ jobs:
           echo "Unit 1 status: $unit1_status"
           
           # Verify OpenClaw installed on second unit
-          juju ssh openclaw/1 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use 24 && which openclaw"' || echo "Unit 1 still installing"
+          juju ssh openclaw/1 'sudo -u ubuntu bash -l -c ". ~/.nvm/nvm.sh && nvm use default && which openclaw"' || echo "Unit 1 still installing"
           
           # Verify peer relation node config exists on Node unit
           if juju ssh openclaw/1 'test -f /home/ubuntu/.openclaw/node.json'; then

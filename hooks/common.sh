@@ -1361,24 +1361,42 @@ run_openclaw_doctor_fix() {
 
 # Returns 0 if the gateway failed because agent DBs need migration.
 gateway_needs_doctor_fix() {
-    run_systemctl_user show openclaw-gateway.service -p ActiveState --value 2>/dev/null | grep -q '^failed' || return 1
+    local active_state sub_state
+    active_state=$(run_systemctl_user show openclaw-gateway.service -p ActiveState --value 2>/dev/null || echo "")
+    sub_state=$(run_systemctl_user show openclaw-gateway.service -p SubState --value 2>/dev/null || echo "")
+    if [ "$active_state" != "failed" ] && ! { [ "$active_state" = "activating" ] && [ "$sub_state" = "auto-restart" ]; }; then
+        return 1
+    fi
     sudo -u ubuntu bash -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u openclaw-gateway -n 200 --no-pager 2>/dev/null' \
         | grep -qE 'openclaw doctor --fix|schema version'
 }
 
 # Returns 0 if the gateway failed because a temp root ancestor or service definition path has unsafe group/world write bits.
 gateway_needs_temp_ancestor_fix() {
-    run_systemctl_user show openclaw-gateway.service -p ActiveState --value 2>/dev/null | grep -q '^failed' || return 1
+    local active_state sub_state
+    active_state=$(run_systemctl_user show openclaw-gateway.service -p ActiveState --value 2>/dev/null || echo "")
+    sub_state=$(run_systemctl_user show openclaw-gateway.service -p SubState --value 2>/dev/null || echo "")
+    if [ "$active_state" != "failed" ] && ! { [ "$active_state" = "activating" ] && [ "$sub_state" = "auto-restart" ]; }; then
+        return 1
+    fi
     sudo -u ubuntu bash -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u openclaw-gateway -n 200 --no-pager 2>/dev/null' \
         | grep -qE 'No safe OpenClaw temp root is available|Temp workspace ancestor .* is group/world writable|unsafe-permissions|SERVICE_DEFINITION_UNKNOWN'
 }
 
 restart_openclaw() {
+    local run_doctor="${OPENCLAW_FORCE_DOCTOR_FIX:-false}"
+    if [ "$run_doctor" != "true" ] && gateway_needs_doctor_fix; then
+        run_doctor="true"
+    fi
+
     log_info "Restarting OpenClaw Gateway service"
     ensure_safe_temp_ancestors
     run_systemctl_user daemon-reload
     run_systemctl_user stop openclaw-gateway.service || true
-    run_openclaw_doctor_fix || true
+
+    if [ "$run_doctor" = "true" ]; then
+        run_openclaw_doctor_fix || true
+    fi
 
     # 'openclaw doctor --fix' may restart openclaw-gateway.service itself.
     # Avoid killing and restarting it a second time mid-startup if it is already up.
@@ -1394,11 +1412,34 @@ restart_openclaw() {
     if wait_for_gateway_ready 60; then
         log_info "OpenClaw Gateway service restarted successfully"
         return 0
-    else
-        log_error "OpenClaw Gateway service failed to restart"
-        run_systemctl_user status openclaw-gateway.service || true
-        return 1
     fi
+
+    if [ "$run_doctor" != "true" ] && gateway_needs_doctor_fix; then
+        log_warn "OpenClaw Gateway failed to start and needs migration - running openclaw doctor --fix"
+        run_systemctl_user stop openclaw-gateway.service || true
+        run_openclaw_doctor_fix || true
+
+        post_doctor_state=$(run_systemctl_user show openclaw-gateway.service -p ActiveState --value 2>/dev/null || echo "")
+        if [ "$post_doctor_state" = "active" ] || [ "$post_doctor_state" = "activating" ]; then
+            log_info "OpenClaw Gateway service already ${post_doctor_state} after doctor --fix"
+        else
+            run_systemctl_user reset-failed openclaw-gateway.service 2>/dev/null || true
+            run_systemctl_user start openclaw-gateway.service
+        fi
+
+        if wait_for_gateway_ready 60; then
+            log_info "OpenClaw Gateway service restarted successfully after doctor --fix"
+            return 0
+        fi
+    fi
+
+    log_error "OpenClaw Gateway service failed to restart"
+    run_systemctl_user status openclaw-gateway.service || true
+    return 1
+}
+
+restart_openclaw_with_doctor_fix() {
+    OPENCLAW_FORCE_DOCTOR_FIX="true" restart_openclaw
 }
 
 start_openclaw_node() {
